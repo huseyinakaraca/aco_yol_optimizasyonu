@@ -19,7 +19,7 @@ def harita_olustur(noktalar, rota=None):
     merkez_lat = float(np.mean([p["lat"] for p in noktalar]))
     merkez_lon = float(np.mean([p["lon"] for p in noktalar]))
 
-    harita = folium.Map(location=[merkez_lat, merkez_lon], zoom_start=13)
+    harita = folium.Map(location=[merkez_lat, merkez_lon], zoom_start=13, tiles="CartoDB positron")
 
     ziyaret_sirasi = {}
     if rota:
