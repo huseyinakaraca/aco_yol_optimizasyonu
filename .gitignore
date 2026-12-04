@@ -1,0 +1,20 @@
+# Gizli API anahtari dosyalari (UYARI 1 geregi kesinlikle repoya yuklenmez)
+.env
+.streamlit/secrets.toml
+
+# Cikti gorselleri klasoru (UYARI 1 geregi kesinlikle repoya yuklenmez)
+figure/
+
+# Yerel API mesafe onbellegi (istege bagli olusur)
+data/cache_*.json
+
+# Python onbellek ve sanal ortam dosyalari
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
