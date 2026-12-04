@@ -19,7 +19,12 @@ def harita_olustur(noktalar, rota=None):
     merkez_lat = float(np.mean([p["lat"] for p in noktalar]))
     merkez_lon = float(np.mean([p["lon"] for p in noktalar]))
 
-    harita = folium.Map(location=[merkez_lat, merkez_lon], zoom_start=13, tiles="CartoDB positron")
+    harita = folium.Map(
+        location=[merkez_lat, merkez_lon],
+        zoom_start=13,
+        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+        attr="Esri",
+    )
 
     ziyaret_sirasi = {}
     if rota:
