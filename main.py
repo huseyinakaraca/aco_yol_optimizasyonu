@@ -1,412 +1,176 @@
 """
-Streamlit Ana Uygulama Dosyası — Senaryo 8:
-Isparta Merkez Afet ve Acil Durum Toplanma Alanlarına Acil Durum Nakliye Dronu
-ile Paket Taşıma İçin Karınca Kolonisi Algoritması (ACO) Rota Optimizasyonu.
+Streamlit Arayüzü — Senaryo 8:
+Isparta Merkez Afet ve Acil Durum Toplanma Alanları için
+Karınca Kolonisi Algoritması (ACO) ile Dron Rota Optimizasyonu.
 
-Çalıştırmak için:
+Çalıştırma:
     streamlit run main.py
 """
 
+import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 from streamlit_folium import st_folium
 
 import config
-from core.ant_algorithm import AntColonyOptimizer
-from core.matrix_utils import get_distance_matrix, load_api_key
-from data.coordinates import (
-    geocode_locations_with_google,
-    geocode_single_address,
-    get_default_locations,
-)
-from visual.plotting import (
-    create_folium_route_map,
-    plot_convergence,
-    plot_static_route,
-)
+from core.ant_algorithm import aco_calistir
+from core.matrix_utils import api_anahtari_yukle, mesafe_matrisi_al
+from data.coordinates import google_ile_koordinat_guncelle, varsayilan_noktalari_getir
+from visual.plotting import harita_olustur, rota_grafigi_ciz, yakinsama_grafigi_ciz
 
-# --- Sayfa Yapılandırması ---
-st.set_page_config(
-    page_title="Isparta Acil Durum Dronu — ACO Rota Optimizasyonu",
-    page_icon="🚁",
-    layout="wide",
-)
+st.set_page_config(page_title="Isparta Dron ACO Rota Optimizasyonu", layout="wide")
 
-# --- Session State Başlatma ---
-if "locations" not in st.session_state:
-    st.session_state.locations = get_default_locations()
-if "aco_result" not in st.session_state:
-    st.session_state.aco_result = None
-if "distance_matrix" not in st.session_state:
-    st.session_state.distance_matrix = None
-if "duration_matrix" not in st.session_state:
-    st.session_state.duration_matrix = None
-if "method_used" not in st.session_state:
-    st.session_state.method_used = ""
+if "noktalar" not in st.session_state:
+    st.session_state.noktalar = varsayilan_noktalari_getir()
+if "sonuc" not in st.session_state:
+    st.session_state.sonuc = None
+if "mesafe_matrisi" not in st.session_state:
+    st.session_state.mesafe_matrisi = None
+if "kaynak_adi" not in st.session_state:
+    st.session_state.kaynak_adi = ""
 
-# --- Başlık ve Senaryo Özeti ---
-st.title("🚁 Isparta Merkez Acil Durum Nakliye Dronu Rota Optimizasyonu")
-st.markdown(
-    """
-    **Senaryo 8:** Isparta AFAD İl Müdürlüğü lojistik merkezinden havalanan acil durum nakliye dronunun,
-    Isparta Merkez'deki **Afet ve Acil Durum Toplanma Alanlarına** tıbbi ve yaşamsal yardım paketlerini
-    dağıtıp tekrar merkeze döndüğü **en kısa rotanın Karınca Kolonisi Algoritması (ACO)** ile belirlenmesi.
-    """
+st.title("Isparta Acil Durum Dronu — ACO Rota Optimizasyonu")
+st.write(
+    "**Senaryo 8:** Isparta AFAD Merkez Depodan kalkan dronun 14 afet toplanma alanına "
+    "uğrayıp depoya döndüğü en kısa rotayı Karınca Kolonisi Algoritması (ACO) ile bulur."
 )
 
-# --- Sol Panel (Sidebar): API ve ACO Parametreleri ---
+# --- Sol Panel: API ve ACO Parametreleri ---
 with st.sidebar:
-    st.header("⚙️ Kontrol Paneli")
+    st.header("Ayarlar")
 
-    # 1. API Anahtarı ve Mesafe Kaynağı
-    st.subheader("1. Google Maps API ve Mesafe Türü")
-    detected_key = load_api_key()
-    temp_api_key = ""
-
-    if detected_key:
-        st.success("API anahtarı güvenli dosyadan (.env / secrets.toml) yüklendi.")
+    kayitli_anahtar = api_anahtari_yukle()
+    gecici_anahtar = ""
+    if kayitli_anahtar:
+        st.success("API anahtarı .env / secrets.toml dosyasından yüklendi.")
     else:
-        st.warning(
-            "`.env` veya `.streamlit/secrets.toml` içinde API anahtarı bulunamadı."
-        )
-        temp_api_key = st.text_input(
-            "Geçici Google Maps API Anahtarı (İsteğe Bağlı)",
-            type="password",
-            help="Kalıcı kullanım için .env dosyasına GOOGLE_MAPS_API_KEY ekleyin.",
-        )
+        st.warning("API anahtarı bulunamadı (.env veya secrets.toml).")
+        gecici_anahtar = st.text_input("Google Maps API Anahtarı (Opsiyonel)", type="password")
 
-    active_api_key = load_api_key(temp_api_key)
+    aktif_anahtar = api_anahtari_yukle(gecici_anahtar)
 
-    distance_method = st.radio(
-        "Mesafe Matrisi Yöntemi",
-        options=["google_driving", "haversine"],
-        format_func=lambda x: (
-            "Google Maps API (Driving Distance)"
-            if x == "google_driving"
-            else "Dron Kuş Uçuşu Mesafe (Haversine)"
-        ),
-        index=0 if active_api_key else 1,
-        help=(
-            "Ödev kriteri gereği Google Maps API Driving Distance desteklenir. "
-            "API anahtarı henüz girilmediyse Haversine (kuş uçuşu) modunda da test edebilirsiniz."
-        ),
+    yontem = st.radio(
+        "Mesafe Kaynağı",
+        options=["google", "haversine"],
+        format_func=lambda x: "Google Maps API (Driving Distance)" if x == "google" else "Kuş Uçuşu (Haversine)",
+        index=0 if aktif_anahtar else 1,
     )
 
-    refresh_api_cache = st.checkbox(
-        "API önbelleğini yoksay (Canlı sorgula)",
-        value=False,
-        help="İşaretlenirse mesafe matrisi yerel önbellek yerine doğrudan Google Maps API'den yeniden çekilir.",
-    )
-
-    if st.button("📍 Koordinatları Google Geocoding ile Doğrula", width="stretch"):
-        if not active_api_key:
-            st.error("Geocoding sorgusu için önce Google Maps API anahtarı giriniz.")
+    if st.button("Koordinatları Google API ile Doğrula", use_container_width=True):
+        if not aktif_anahtar:
+            st.error("Önce Google Maps API anahtarı girmelisiniz.")
         else:
-            with st.spinner("Google Maps Geocoding API üzerinden koordinatlar alınıyor..."):
-                try:
-                    updated_locs, count = geocode_locations_with_google(
-                        st.session_state.locations, active_api_key
-                    )
-                    st.session_state.locations = updated_locs
-                    st.session_state.aco_result = None
-                    st.success(f"{count}/{len(updated_locs)} noktanın koordinatı güncellendi!")
-                except Exception as exc:
-                    st.error(f"Geocoding hatası: {exc}")
+            with st.spinner("Google Geocoding API sorgulanıyor..."):
+                guncel, adet = google_ile_koordinat_guncelle(st.session_state.noktalar, aktif_anahtar)
+                st.session_state.noktalar = guncel
+                st.session_state.sonuc = None
+                st.success(f"{adet}/{len(guncel)} nokta güncellendi.")
 
     st.divider()
+    st.subheader("ACO Parametreleri")
+    karinca_sayisi = st.slider("Karınca Sayısı", 5, 100, config.KARINCA_SAYISI, step=5)
+    iterasyon_sayisi = st.slider("İterasyon Sayısı", 10, 300, config.ITERASYON_SAYISI, step=10)
+    alpha = st.slider("Feromon Önemi (α)", 0.1, 5.0, config.ALPHA, step=0.1)
+    beta = st.slider("Mesafe Önemi (β)", 0.1, 8.0, config.BETA, step=0.1)
+    buharlasma = st.slider("Buharlaşma Oranı (ρ)", 0.05, 0.90, config.BUHARLASMA_ORANI, step=0.05)
 
-    # 2. ACO Algoritma Parametreleri
-    st.subheader("2. ACO Algoritma Parametreleri")
-    ant_count = st.slider(
-        "Karınca Sayısı",
-        min_value=5,
-        max_value=120,
-        value=config.DEFAULT_ANT_COUNT,
-        step=5,
-        help="Her iterasyonda tüm toplanma alanlarını gezen yapay karınca sayısı.",
-    )
-    iterations = st.slider(
-        "İterasyon Sayısı",
-        min_value=10,
-        max_value=400,
-        value=config.DEFAULT_ITERATIONS,
-        step=10,
-        help="Algoritmanın toplam tekrar (jenerasyon) sayısı.",
-    )
-    alpha = st.slider(
-        "Feromon Önemi (α)",
-        min_value=0.1,
-        max_value=5.0,
-        value=float(config.DEFAULT_ALPHA),
-        step=0.1,
-        help="Yollardaki feromon izinin bir sonraki nokta seçimine etkisi.",
-    )
-    beta = st.slider(
-        "Sezgisel/Mesafe Önemi (β)",
-        min_value=0.1,
-        max_value=8.0,
-        value=float(config.DEFAULT_BETA),
-        step=0.1,
-        help="Yakın mesafeli noktaların seçilme eğilimini belirleyen katsayı (1/mesafe).",
-    )
-    evaporation = st.slider(
-        "Buharlaşma Oranı (ρ)",
-        min_value=0.05,
-        max_value=0.90,
-        value=float(config.DEFAULT_EVAPORATION),
-        step=0.05,
-        help="Her iterasyon sonunda mevcut feromonun ne kadarının buharlaşacağı.",
-    )
-    q_constant = st.number_input(
-        "Feromon Sabiti (Q)",
-        min_value=1.0,
-        max_value=1000.0,
-        value=float(config.DEFAULT_Q),
-        step=10.0,
-    )
-    use_fixed_seed = st.checkbox("Sabit Rastgelelik Tohumu (Tekrarlanabilirlik)", value=False)
-    seed_value = (
-        st.number_input("Seed Değeri", min_value=0, max_value=99999, value=config.DEFAULT_RANDOM_SEED)
-        if use_fixed_seed
-        else None
-    )
+    baslat = st.button("Algoritmayı Başlat", type="primary", use_container_width=True)
 
-    run_button = st.button(
-        "🚀 Algoritmayı Başlat ve En Kısa Rotayı Bul",
-        type="primary",
-        width="stretch",
-    )
+# --- Algoritmayı Çalıştır ---
+if baslat:
+    try:
+        with st.spinner("Mesafe matrisi oluşturuluyor ve ACO çalıştırılıyor..."):
+            mesafe, sure, kaynak = mesafe_matrisi_al(
+                st.session_state.noktalar,
+                yontem=yontem,
+                api_key=aktif_anahtar,
+                dron_hizi_kmh=config.DRON_HIZI_KMH,
+            )
+            sonuc = aco_calistir(
+                mesafe_matrisi=mesafe,
+                sure_matrisi=sure,
+                karinca_sayisi=karinca_sayisi,
+                iterasyon_sayisi=iterasyon_sayisi,
+                alpha=alpha,
+                beta=beta,
+                buharlasma_orani=buharlasma,
+                q=config.Q,
+                baslangic_feromon=config.BASLANGIC_FEROMON,
+                baslangic_dugumu=config.BASLANGIC_DUGUMU,
+                seed=42,
+            )
+            st.session_state.mesafe_matrisi = mesafe
+            st.session_state.sonuc = sonuc
+            st.session_state.kaynak_adi = kaynak
 
-# --- Algoritmayı Çalıştırma ---
-if run_button:
-    if distance_method == "google_driving" and not active_api_key:
-        st.error(
-            "Google Maps API (Driving Distance) seçildi ancak API anahtarı bulunamadı! "
-            "Lütfen `.env` dosyasına `GOOGLE_MAPS_API_KEY` ekleyin veya sol panelden geçici anahtar girin "
-            "(ya da test için 'Dron Kuş Uçuşu Mesafe (Haversine)' seçeneğini işaretleyin)."
-        )
+            # Grafikleri figure/ klasörüne kaydet
+            f1 = rota_grafigi_ciz(
+                st.session_state.noktalar,
+                sonuc["en_iyi_rota"],
+                sonuc["en_iyi_mesafe"],
+                kaynak_adi=kaynak,
+                kayit_yolu=config.ROTA_GRAFIK_YOLU,
+            )
+            f2 = yakinsama_grafigi_ciz(
+                sonuc["en_iyi_gecmis"],
+                sonuc["iterasyon_en_iyi"],
+                kayit_yolu=config.YAKINSAMA_GRAFIK_YOLU,
+            )
+            plt.close(f1)
+            plt.close(f2)
+    except Exception as hata:
+        st.error(f"Hata: {hata}")
+
+# --- Sonuçların Gösterimi ---
+sonuc = st.session_state.sonuc
+noktalar = st.session_state.noktalar
+
+if sonuc:
+    c1, c2, c3 = st.columns(3)
+    c1.metric("En Kısa Mesafe", f"{sonuc['en_iyi_mesafe']:.2f} km")
+    c2.metric("Tahmini Süre", f"{sonuc['en_iyi_sure']:.1f} dk")
+    c3.metric("Nokta Sayısı", f"{len(noktalar)} Nokta")
+    st.caption(f"Mesafe Kaynağı: {st.session_state.kaynak_adi}")
+
+tab_harita, tab_grafik, tab_liste = st.tabs(["Harita", "Yakınsama Grafiği ve Rota", "Toplanma Alanları"])
+
+with tab_harita:
+    rota = sonuc["en_iyi_rota"] if sonuc else None
+    harita = harita_olustur(noktalar, rota=rota)
+    st_folium(harita, width=None, height=520, returned_objects=[])
+
+with tab_grafik:
+    if not sonuc:
+        st.info("Grafikleri görmek için sol panelden 'Algoritmayı Başlat' butonuna basın.")
     else:
-        with st.spinner("Mesafe matrisi hazırlanıyor ve Karınca Kolonisi Algoritması çalıştırılıyor..."):
-            try:
-                dist_mat, dur_mat, method_label = get_distance_matrix(
-                    locations=st.session_state.locations,
-                    method=distance_method,
-                    api_key=active_api_key,
-                    use_cache=not refresh_api_cache,
-                    drone_speed_kmh=config.AVERAGE_DRONE_SPEED_KMH,
-                )
-
-                optimizer = AntColonyOptimizer(
-                    distance_matrix=dist_mat,
-                    ant_count=ant_count,
-                    iterations=iterations,
-                    alpha=alpha,
-                    beta=beta,
-                    evaporation_rate=evaporation,
-                    q=q_constant,
-                    initial_pheromone=config.DEFAULT_INITIAL_PHEROMONE,
-                    start_node=config.START_NODE_INDEX,
-                    random_seed=int(seed_value) if seed_value is not None else None,
-                )
-                result = optimizer.run(duration_matrix=dur_mat)
-
-                st.session_state.distance_matrix = dist_mat
-                st.session_state.duration_matrix = dur_mat
-                st.session_state.aco_result = result
-                st.session_state.method_used = method_label
-
-                # Çıktı görsellerini figure/ klasörüne kaydet (.gitignore ile korunur)
-                fig_r = plot_static_route(
-                    st.session_state.locations,
-                    result.best_route,
-                    result.best_distance,
-                    method_label=method_label,
-                    save_path=config.ROUTE_FIGURE_PATH,
-                )
-                fig_c = plot_convergence(
-                    result.global_best_history,
-                    result.iteration_best_history,
-                    result.iteration_mean_history,
-                    save_path=config.CONVERGENCE_FIGURE_PATH,
-                )
-                import matplotlib.pyplot as plt
-
-                plt.close(fig_r)
-                plt.close(fig_c)
-
-            except Exception as exc:
-                st.error(f"Çalıştırma sırasında hata oluştu: {exc}")
-
-# --- Sonuç Özeti Kartları ---
-aco_res = st.session_state.aco_result
-locations = st.session_state.locations
-
-if aco_res is not None:
-    initial_best = aco_res.iteration_best_history[0]
-    improvement_pct = (
-        ((initial_best - aco_res.best_distance) / initial_best) * 100.0
-        if initial_best > 0
-        else 0.0
-    )
-
-    col_m1, col_m2, col_m3, col_m4 = st.columns(4)
-    col_m1.metric("En Kısa Toplam Mesafe", f"{aco_res.best_distance:.2f} km")
-    col_m2.metric("Tahmini Toplam Süre", f"{aco_res.best_duration:.1f} dk")
-    col_m3.metric("Toplanma Alanı Sayısı", f"{len(locations) - 1} Nokta (+1 Üs)")
-    col_m4.metric("İlk İterasyona Göre Kazanç", f"%{improvement_pct:.1f}")
-    st.caption(f"**Kullanılan Mesafe Verisi:** {st.session_state.method_used}")
-
-# --- Sekmeli Ana Görünüm ---
-tab_map, tab_charts, tab_locations, tab_matrix = st.tabs(
-    [
-        "🗺️ Harita ve En Kısa Rota",
-        "📈 Yakınsama Grafiği & Rota Adımları",
-        "📍 Toplanma Alanları (Ekle / Düzenle)",
-        "🔢 Mesafe Matrisi",
-    ]
-)
-
-with tab_map:
-    st.subheader("Isparta Merkez Toplanma Alanları ve En Kısa Dron Rotası")
-    if aco_res is None:
-        st.info(
-            "Haritada şu anda Isparta AFAD Lojistik Merkezi (kırmızı) ve toplanma alanları (mavi) "
-            "gösterilmektedir. En kısa rotayı çizdirmek için sol panelden **Algoritmayı Başlat** butonuna tıklayın."
-        )
-
-    folium_map = create_folium_route_map(
-        locations=locations,
-        route=aco_res.best_route if aco_res else None,
-        distance_matrix=st.session_state.distance_matrix,
-    )
-    st_folium(folium_map, width=None, height=560, returned_objects=[])
-
-with tab_charts:
-    if aco_res is None:
-        st.info("Yakınsama grafiğini ve adım adım teslimat sırasını görmek için algoritmayı başlatın.")
-    else:
-        col_left, col_right = st.columns([1.15, 1.0])
-
-        with col_left:
-            st.subheader("İterasyonlara Göre En Kısa Mesafe Değişimi")
-            conv_fig = plot_convergence(
-                aco_res.global_best_history,
-                aco_res.iteration_best_history,
-                aco_res.iteration_mean_history,
-                save_path=None,
+        col1, col2 = st.columns(2)
+        with col1:
+            fig_yak = yakinsama_grafigi_ciz(sonuc["en_iyi_gecmis"], sonuc["iterasyon_en_iyi"])
+            st.pyplot(fig_yak, use_container_width=True)
+            plt.close(fig_yak)
+        with col2:
+            fig_rota = rota_grafigi_ciz(
+                noktalar, sonuc["en_iyi_rota"], sonuc["en_iyi_mesafe"], st.session_state.kaynak_adi
             )
-            st.pyplot(conv_fig, width="stretch")
+            st.pyplot(fig_rota, use_container_width=True)
+            plt.close(fig_rota)
 
-        with col_right:
-            st.subheader("Statik Rota Çizimi")
-            static_fig = plot_static_route(
-                locations,
-                aco_res.best_route,
-                aco_res.best_distance,
-                method_label=st.session_state.method_used,
-                save_path=None,
-            )
-            st.pyplot(static_fig, width="stretch")
+        st.subheader("Durak Sıralaması")
+        mesafe_mat = st.session_state.mesafe_matrisi
+        adimlar = []
+        toplam = 0.0
+        for k in range(len(sonuc["en_iyi_rota"]) - 1):
+            u, v = sonuc["en_iyi_rota"][k], sonuc["en_iyi_rota"][k + 1]
+            etap = float(mesafe_mat[u, v])
+            toplam += etap
+            adimlar.append({
+                "Etap": k + 1,
+                "Nereden": noktalar[u]["ad"],
+                "Nereye": noktalar[v]["ad"],
+                "Mesafe (km)": round(etap, 2),
+                "Toplam (km)": round(toplam, 2),
+            })
+        st.dataframe(pd.DataFrame(adimlar), use_container_width=True, hide_index=True)
 
-        st.subheader("📋 Optimum Dron Teslimat Sıralaması")
-        dist_mat = st.session_state.distance_matrix
-        dur_mat = st.session_state.duration_matrix
-        steps_data = []
-        cumulative_km = 0.0
-
-        for step_idx in range(len(aco_res.best_route) - 1):
-            u = aco_res.best_route[step_idx]
-            v = aco_res.best_route[step_idx + 1]
-            leg_km = float(dist_mat[u, v])
-            leg_min = float(dur_mat[u, v]) if dur_mat is not None else 0.0
-            cumulative_km += leg_km
-            steps_data.append(
-                {
-                    "Etap": step_idx + 1,
-                    "Kalkış Noktası": locations[u]["name"],
-                    "Varış Noktası": locations[v]["name"],
-                    "Teslim Edilen Paket": locations[v].get("package", "-"),
-                    "Etap Mesafesi (km)": round(leg_km, 2),
-                    "Kümülatif Mesafe (km)": round(cumulative_km, 2),
-                    "Tahmini Süre (dk)": round(leg_min, 1),
-                }
-            )
-
-        st.dataframe(pd.DataFrame(steps_data), width="stretch", hide_index=True)
-
-with tab_locations:
-    st.subheader("Isparta Merkez Afet ve Acil Durum Toplanma Alanları Listesi")
-    loc_df = pd.DataFrame(
-        [
-            {
-                "Sıra / ID": idx,
-                "Rol": loc.get("role", ""),
-                "Toplanma Alanı Adı": loc["name"],
-                "Mahalle": loc.get("neighborhood", ""),
-                "Enlem (Lat)": round(float(loc["lat"]), 5),
-                "Boylam (Lon)": round(float(loc["lon"]), 5),
-                "Taşınacak Paket": loc.get("package", ""),
-                "Adres": loc.get("address", ""),
-            }
-            for idx, loc in enumerate(locations)
-        ]
-    )
-    st.dataframe(loc_df, width="stretch", hide_index=True)
-
-    with st.expander("➕ Yeni Toplanma Alanı Ekle"):
-        with st.form("add_location_form"):
-            c1, c2 = st.columns(2)
-            new_name = c1.text_input(
-                "Toplanma Alanı Adı", placeholder="Örn: SDÜ Doğu Kampüsü Meydanı"
-            )
-            new_pkg = c2.text_input(
-                "Taşınacak Acil Paket", value="Acil İlk Yardım Paketi"
-            )
-            new_address = st.text_input(
-                "Google Maps Adresi (Geocoding için)",
-                placeholder="Örn: Süleyman Demirel Üniversitesi Doğu Kampüsü, Merkez, Isparta",
-            )
-            c3, c4 = st.columns(2)
-            manual_lat = c3.number_input("Enlem (API yoksa manuel)", value=37.8295, format="%.5f")
-            manual_lon = c4.number_input("Boylam (API yoksa manuel)", value=30.5262, format="%.5f")
-
-            submitted = st.form_submit_button("Listeye Ekle")
-            if submitted:
-                if not new_name.strip():
-                    st.warning("Lütfen toplanma alanı adını girin.")
-                else:
-                    try:
-                        new_entry = geocode_single_address(
-                            name=new_name.strip(),
-                            address=new_address.strip() or f"{new_name}, Isparta, Türkiye",
-                            api_key=active_api_key if active_api_key else None,
-                            lat=manual_lat,
-                            lon=manual_lon,
-                        )
-                        new_entry["id"] = len(st.session_state.locations)
-                        new_entry["package"] = new_pkg.strip() or "Acil Yardım Paketi"
-                        st.session_state.locations.append(new_entry)
-                        st.session_state.aco_result = None
-                        st.success(f"'{new_name}' başarıyla eklendi! Algoritmayı yeniden çalıştırabilirsiniz.")
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Lokasyon eklenemedi: {exc}")
-
-    if len(locations) > 15:
-        if st.button("🔄 Varsayılan 15 Isparta Noktasına Sıfırla"):
-            st.session_state.locations = get_default_locations()
-            st.session_state.aco_result = None
-            st.rerun()
-
-with tab_matrix:
-    st.subheader("Noktalar Arası Mesafe Matrisi (km)")
-    if st.session_state.distance_matrix is None:
-        st.info("Mesafe matrisini oluşturmak için sol panelden algoritmayı çalıştırın.")
-    else:
-        short_names = [f"{i}-{loc['name'][:18]}" for i, loc in enumerate(locations)]
-        mat_df = pd.DataFrame(
-            st.session_state.distance_matrix,
-            index=short_names,
-            columns=short_names,
-        ).round(2)
-        st.dataframe(mat_df, width="stretch")
+with tab_liste:
+    st.dataframe(pd.DataFrame(noktalar), use_container_width=True, hide_index=True)
