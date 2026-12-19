@@ -1,7 +1,6 @@
 # Isparta Acil Durum Dronu — ACO Yol Optimizasyonu (Senaryo 8)
 
-**Öğrenci:** Hüseyin Arif Karaca  
-**Okul No:** 2412721058  
+**Öğrenci:** Hüseyin Arif Karaca    
 **GitHub Repo:** https://github.com/huseyinakaraca/aco_yol_optimizasyonu  
 
 ## Problem Tanımı
